@@ -1,0 +1,73 @@
+id: f477cf06-ac3d-4241-beec-13e77966aded
+name: '@reethikarr/chef-red'
+description: >-
+  RED phase of cookbook TDD. Converges the prod-like EC2 instance (defined by
+  the cookbook's .kitchen.yml) on the UNCHANGED cookbook, then runs the new
+  InSpec test and asserts it FAILS. A passing test here means the test proves
+  nothing. The instance is left running so @reethikarr/chef-green can reuse it.
+tags:
+  domain: chef
+  phase: red
+inputs:
+  type: object
+  properties:
+    cookbookPath:
+      type: string
+      description: Absolute path to the cookbook checkout
+    suite:
+      type: string
+      default: all
+      description: Test Kitchen instance regex
+  required:
+    - cookbookPath
+jobs:
+  - name: baseline
+    description: Converge the existing cookbook onto the prod-like instance
+    steps:
+      - name: converge
+        task:
+          type: model_method
+          modelType: '@reethikarr/chef-cookbook'
+          modelName: chef-cookbook
+          methodName: converge
+          globalArgs:
+            cookbookPath: '${{ inputs.cookbookPath }}'
+            suite: '${{ inputs.suite }}'
+      - name: baseline-converges
+        dependsOn:
+          - step: converge
+            condition:
+              type: completed
+        task:
+          type: assert
+          expr: data.latest("chef-cookbook", "converge").attributes.exitCode == 0
+          message: Unchanged cookbook converges on the prod-like instance
+          severity: high
+
+  - name: expect-failure
+    description: The new test must fail before the change is written
+    dependsOn:
+      - job: baseline
+        condition:
+          type: succeeded
+    steps:
+      - name: verify
+        task:
+          type: model_method
+          modelType: '@reethikarr/chef-cookbook'
+          modelName: chef-cookbook
+          methodName: verify
+          globalArgs:
+            cookbookPath: '${{ inputs.cookbookPath }}'
+            suite: '${{ inputs.suite }}'
+      - name: test-fails
+        dependsOn:
+          - step: verify
+            condition:
+              type: completed
+        task:
+          type: assert
+          expr: data.latest("chef-cookbook", "verify").attributes.exitCode != 0
+          message: New InSpec test FAILS against the unchanged cookbook (red)
+          severity: high
+version: 1

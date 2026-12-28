@@ -1,0 +1,225 @@
+id: 929729e2-e9f5-494f-8838-b34b0300ad7a
+name: '@reethikarr/chef-green'
+description: >-
+  GREEN phase and release. Converges the changed cookbook, asserts the InSpec
+  tests now pass, bumps the semver version and CHANGELOG, regenerates the
+  lockfiles in policies/, commits, then WAITS for human approval before pushing and
+  opening the merge request. The test instance is destroyed whether or not
+  earlier jobs passed.
+tags:
+  domain: chef
+  phase: green
+inputs:
+  type: object
+  properties:
+    cookbookPath:
+      type: string
+      description: Absolute path to the cookbook checkout
+    suite:
+      type: string
+      default: all
+      description: Test Kitchen instance regex
+    lockCommand:
+      type: string
+      default: chef install
+      description: Command that regenerates policy lockfiles, run from cookbookPath
+    bump:
+      type: string
+      enum: [major, minor, patch]
+      description: Semver level. New tool or capability = minor, fix = patch, breaking = major
+    changes:
+      type: array
+      items:
+        type: string
+      description: Changelog bullet points
+    branch:
+      type: string
+      description: Branch to create for the MR
+    gitlabProject:
+      type: string
+      description: GitLab project path for the MR, e.g. group/cookbook-name
+    mrTitle:
+      type: string
+    mrDescription:
+      type: string
+      default: ""
+    targetBranch:
+      type: string
+      default: main
+  required:
+    - cookbookPath
+    - bump
+    - changes
+    - branch
+    - gitlabProject
+    - mrTitle
+jobs:
+  - name: prove
+    description: Converge the change and require every test to pass
+    steps:
+      - name: converge
+        task:
+          type: model_method
+          modelType: '@reethikarr/chef-cookbook'
+          modelName: chef-cookbook
+          methodName: converge
+          globalArgs:
+            cookbookPath: '${{ inputs.cookbookPath }}'
+            suite: '${{ inputs.suite }}'
+      - name: converges
+        dependsOn:
+          - step: converge
+            condition:
+              type: completed
+        task:
+          type: assert
+          expr: data.latest("chef-cookbook", "converge").attributes.exitCode == 0
+          message: Changed cookbook converges cleanly
+          severity: high
+      - name: verify
+        dependsOn:
+          - step: converges
+            condition:
+              type: succeeded
+        task:
+          type: model_method
+          modelType: '@reethikarr/chef-cookbook'
+          modelName: chef-cookbook
+          methodName: verify
+          globalArgs:
+            cookbookPath: '${{ inputs.cookbookPath }}'
+            suite: '${{ inputs.suite }}'
+      - name: tests-pass
+        dependsOn:
+          - step: verify
+            condition:
+              type: completed
+        task:
+          type: assert
+          expr: data.latest("chef-cookbook", "verify").attributes.exitCode == 0
+          message: InSpec tests pass against the changed cookbook (green)
+          severity: high
+
+  - name: release
+    description: Version, changelog, lockfile, commit. Only after green.
+    dependsOn:
+      - job: prove
+        condition:
+          type: succeeded
+    steps:
+      - name: bump-and-changelog
+        task:
+          type: model_method
+          modelType: '@reethikarr/chef-cookbook'
+          modelName: chef-cookbook
+          methodName: release
+          globalArgs:
+            cookbookPath: '${{ inputs.cookbookPath }}'
+          inputs:
+            level: '${{ inputs.bump }}'
+            changes: '${{ inputs.changes }}'
+      - name: lock-policy
+        dependsOn:
+          - step: bump-and-changelog
+            condition:
+              type: succeeded
+        task:
+          type: model_method
+          modelType: '@reethikarr/chef-cookbook'
+          modelName: chef-cookbook
+          methodName: lockPolicy
+          globalArgs:
+            cookbookPath: '${{ inputs.cookbookPath }}'
+            lockCommand: '${{ inputs.lockCommand }}'
+      - name: lock-ok
+        dependsOn:
+          - step: lock-policy
+            condition:
+              type: completed
+        task:
+          type: assert
+          expr: data.latest("chef-cookbook", "lock").attributes.exitCode == 0
+          message: Policy lockfiles in policies/ regenerated
+          severity: high
+      - name: commit
+        dependsOn:
+          - step: lock-ok
+            condition:
+              type: succeeded
+        task:
+          type: model_method
+          modelType: '@reethikarr/chef-cookbook'
+          modelName: chef-cookbook
+          methodName: commit
+          globalArgs:
+            cookbookPath: '${{ inputs.cookbookPath }}'
+          inputs:
+            branch: '${{ inputs.branch }}'
+            message: '${{ inputs.mrTitle }}'
+
+  - name: gate
+    description: Human reviews the diff before anything is pushed
+    dependsOn:
+      - job: release
+        condition:
+          type: succeeded
+    steps:
+      - name: approve-mr
+        task:
+          type: manual_approval
+          prompt: >-
+            Tests are green and the release commit exists locally. Review it
+            with `git -C <cookbookPath> show` (version, CHANGELOG,
+            policies/*.lock.json). Approve to push the branch and open the MR.
+          timeout: 86400
+
+  - name: publish
+    description: Outward-facing; only reachable after approval
+    dependsOn:
+      - job: gate
+        condition:
+          type: succeeded
+    steps:
+      - name: push
+        task:
+          type: model_method
+          modelType: '@reethikarr/chef-cookbook'
+          modelName: chef-cookbook
+          methodName: push
+          globalArgs:
+            cookbookPath: '${{ inputs.cookbookPath }}'
+          inputs:
+            branch: '${{ inputs.branch }}'
+      - name: open-mr
+        dependsOn:
+          - step: push
+            condition:
+              type: succeeded
+        task:
+          type: model_method
+          modelIdOrName: gitlab
+          methodName: create_merge_request
+          inputs:
+            project: '${{ inputs.gitlabProject }}'
+            title: '${{ inputs.mrTitle }}'
+            description: '${{ inputs.mrDescription }}'
+            sourceBranch: '${{ inputs.branch }}'
+            targetBranch: '${{ inputs.targetBranch }}'
+
+  - name: cleanup
+    description: Destroy the EC2 test instance regardless of outcome
+    dependsOn:
+      - job: prove
+        condition:
+          type: completed
+    steps:
+      - name: destroy
+        task:
+          type: model_method
+          modelType: '@reethikarr/chef-cookbook'
+          modelName: chef-cookbook
+          methodName: destroy
+          globalArgs:
+            cookbookPath: '${{ inputs.cookbookPath }}'
+            suite: '${{ inputs.suite }}'
+version: 1

@@ -1,0 +1,26 @@
+manifestVersion: 1
+name: '@reethikarr/chef-cookbook'
+version: 2026.12.28.1
+description: >-
+  Test-first Chef cookbook change flow: Test Kitchen red/green workflows, semver
+  bump and CHANGELOG, policy lockfiles, and a gated GitLab merge request.
+license: MIT
+repository: https://github.com/reethikarr/swamp-chef-cookbook
+visibility: public
+models:
+  - chef_cookbook.ts
+workflows:
+  - workflow-chef-red.yaml
+  - workflow-chef-green.yaml
+vaults: []
+datastores: []
+reports: []
+additionalFiles:
+  - extensions/docs/README.md
+  - extensions/docs/LICENSE
+labels:
+  - chef
+  - test-kitchen
+  - gitlab
+dependencies:
+  - '@webframp/gitlab'
